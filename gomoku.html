@@ -1,0 +1,443 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>联机五子棋</title>
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  background: #f0ebe3;
+  display: flex; justify-content: center; align-items: center;
+  min-height: 100dvh; padding: 16px;
+}
+.container {
+  background: #fff; border-radius: 16px; padding: 24px;
+  box-shadow: 0 4px 24px rgba(0,0,0,0.08);
+  max-width: 520px; width: 100%;
+}
+h1 { text-align: center; font-size: 1.6rem; color: #333; margin-bottom: 12px; }
+
+/* Connection panel */
+.panel {
+  background: #f9f7f4; border-radius: 12px; padding: 16px; margin-bottom: 16px;
+}
+.status-row {
+  display: flex; align-items: center; gap: 8px; margin-bottom: 12px;
+  font-size: 0.95rem; color: #555;
+}
+.status-dot {
+  width: 10px; height: 10px; border-radius: 50%; background: #ccc;
+  flex-shrink: 0;
+}
+.status-dot.online { background: #4caf50; }
+.status-dot.connecting { background: #ff9800; animation: pulse 0.8s infinite; }
+@keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.3} }
+
+.mode-btns { display: flex; gap: 10px; margin-bottom: 10px; }
+.mode-btns button { flex:1; }
+.join-row { display: flex; gap: 8px; }
+.join-row input { flex:1; }
+
+input, button {
+  font-size: 0.95rem; padding: 8px 14px; border-radius: 8px; border: 1px solid #ddd;
+  outline: none;
+}
+input:focus { border-color: #8b7355; }
+button {
+  cursor: pointer; border: none; color: #fff; background: #8b7355;
+  transition: opacity 0.2s;
+}
+button:hover { opacity: 0.85; }
+button:disabled { opacity: 0.4; cursor: default; }
+button.secondary { background: #bbb; }
+
+/* Game info */
+.game-info {
+  text-align: center; font-size: 1.1rem; font-weight: 600;
+  padding: 10px; margin-bottom: 12px; border-radius: 8px;
+}
+.game-info.black-turn { color: #333; background: #eee; }
+.game-info.white-turn { color: #fff; background: #555; }
+.game-info.win { color: #fff; background: #e53935; }
+
+/* Board */
+.board {
+  display: grid; grid-template-columns: repeat(15, 1fr);
+  grid-template-rows: repeat(15, 1fr);
+  aspect-ratio: 1 / 1;
+  background: #dcb35c;
+  border-radius: 6px; padding: 2px;
+  gap: 1px;
+  touch-action: manipulation;
+}
+.cell {
+  background: #e8c96a; border-radius: 2px;
+  cursor: pointer; position: relative;
+  display: flex; align-items: center; justify-content: center;
+  transition: background 0.15s;
+}
+.cell:hover { background: #d4b24c; }
+.cell.occupied { cursor: default; }
+.cell.occupied:hover { background: #e8c96a; }
+
+.stone {
+  width: 80%; height: 80%; border-radius: 50%;
+  transition: transform 0.15s;
+}
+.stone.black {
+  background: radial-gradient(circle at 35% 35%, #555, #111);
+  box-shadow: 2px 2px 4px rgba(0,0,0,0.4);
+}
+.stone.white {
+  background: radial-gradient(circle at 35% 35%, #fff, #ccc);
+  box-shadow: 2px 2px 4px rgba(0,0,0,0.2);
+}
+.stone.last-move {
+  box-shadow: 0 0 0 3px #e53935, 2px 2px 4px rgba(0,0,0,0.3);
+}
+
+/* Room ID display */
+.room-id-display {
+  text-align: center; margin-top: 8px; font-size: 0.9rem; color: #888;
+  word-break: break-all;
+}
+.room-id-display strong { color: #333; user-select: all; }
+
+/* Responsive */
+@media (max-width: 480px) {
+  .container { padding: 12px; }
+  h1 { font-size: 1.3rem; }
+  .stone { width: 75%; height: 75%; }
+}
+</style>
+</head>
+<body>
+
+<div class="container">
+  <h1>♟ 联机五子棋</h1>
+
+  <!-- Connection Panel -->
+  <div class="panel" id="panel">
+    <div class="status-row">
+      <span class="status-dot" id="statusDot"></span>
+      <span id="statusText">未连接</span>
+    </div>
+    <div class="mode-btns">
+      <button id="btnCreate">创建房间</button>
+      <button id="btnJoin" class="secondary">加入房间</button>
+    </div>
+    <div class="join-row" id="joinRow" style="display:none;">
+      <input type="text" id="roomInput" placeholder="输入对方的房间ID">
+      <button id="btnConfirmJoin">加入</button>
+      <button id="btnCancelJoin" class="secondary">取消</button>
+    </div>
+    <div class="room-id-display" id="roomIdDisplay"></div>
+  </div>
+
+  <!-- Game Info -->
+  <div class="game-info black-turn" id="gameInfo">等待对手加入…</div>
+
+  <!-- Board -->
+  <div class="board" id="board"></div>
+</div>
+
+<script>
+// ==================== State ====================
+const BOARD_SIZE = 15;
+const board = Array.from({ length: BOARD_SIZE }, () => Array(BOARD_SIZE).fill(null));
+let myColor = null;        // 'black' or 'white'
+let myTurn = false;
+let gameOver = false;
+let peer = null;
+let conn = null;
+let myPeerId = null;
+let lastMove = null;       // { row, col }
+
+// ==================== DOM refs ====================
+const $board = document.getElementById('board');
+const $gameInfo = document.getElementById('gameInfo');
+const $statusDot = document.getElementById('statusDot');
+const $statusText = document.getElementById('statusText');
+const $panel = document.getElementById('panel');
+const $btnCreate = document.getElementById('btnCreate');
+const $btnJoin = document.getElementById('btnJoin');
+const $joinRow = document.getElementById('joinRow');
+const $roomInput = document.getElementById('roomInput');
+const $btnConfirmJoin = document.getElementById('btnConfirmJoin');
+const $btnCancelJoin = document.getElementById('btnCancelJoin');
+const $roomIdDisplay = document.getElementById('roomIdDisplay');
+
+// ==================== Board rendering ====================
+function renderBoard() {
+  $board.innerHTML = '';
+  for (let r = 0; r < BOARD_SIZE; r++) {
+    for (let c = 0; c < BOARD_SIZE; c++) {
+      const cell = document.createElement('div');
+      cell.className = 'cell';
+      cell.dataset.row = r;
+      cell.dataset.col = c;
+
+      const stone = board[r][c];
+      if (stone) {
+        cell.classList.add('occupied');
+        const el = document.createElement('div');
+        el.className = 'stone ' + stone;
+        if (lastMove && lastMove.row === r && lastMove.col === c) {
+          el.classList.add('last-move');
+        }
+        cell.appendChild(el);
+      }
+
+      cell.addEventListener('click', () => onCellClick(r, c));
+      $board.appendChild(cell);
+    }
+  }
+}
+
+// ==================== Win check ====================
+function checkWin(row, col, color) {
+  const directions = [
+    [0, 1],   // horizontal
+    [1, 0],   // vertical
+    [1, 1],   // diagonal ↘
+    [1, -1],  // diagonal ↙
+  ];
+
+  for (const [dr, dc] of directions) {
+    let count = 1;
+    // positive direction
+    for (let i = 1; i < 5; i++) {
+      const nr = row + dr * i, nc = col + dc * i;
+      if (nr >= 0 && nr < BOARD_SIZE && nc >= 0 && nc < BOARD_SIZE && board[nr][nc] === color) count++;
+      else break;
+    }
+    // negative direction
+    for (let i = 1; i < 5; i++) {
+      const nr = row - dr * i, nc = col - dc * i;
+      if (nr >= 0 && nr < BOARD_SIZE && nc >= 0 && nc < BOARD_SIZE && board[nr][nc] === color) count++;
+      else break;
+    }
+    if (count >= 5) return true;
+  }
+  return false;
+}
+
+// ==================== Game logic ====================
+function placeStone(row, col, color) {
+  if (board[row][col] !== null) return false;
+  board[row][col] = color;
+  lastMove = { row, col };
+  return true;
+}
+
+function onCellClick(row, col) {
+  if (!myTurn || gameOver || board[row][col] !== null) return;
+
+  const success = placeStone(row, col, myColor);
+  if (!success) return;
+
+  conn.send({ type: 'move', row, col, color: myColor });
+  myTurn = false;
+
+  if (checkWin(row, col, myColor)) {
+    gameOver = true;
+    $gameInfo.textContent = '🎉 你赢了！';
+    $gameInfo.className = 'game-info win';
+  } else {
+    $gameInfo.textContent = '轮到对方落子';
+    $gameInfo.className = 'game-info ' + (myColor === 'black' ? 'white-turn' : 'black-turn');
+  }
+  renderBoard();
+}
+
+function handleRemoteMove(row, col, color) {
+  const success = placeStone(row, col, color);
+  if (!success) return;
+
+  myTurn = true;
+
+  if (checkWin(row, col, color)) {
+    gameOver = true;
+    $gameInfo.textContent = '😞 你输了…';
+    $gameInfo.className = 'game-info win';
+  } else {
+    $gameInfo.textContent = '轮到你了 (' + (myColor === 'black' ? '黑棋' : '白棋') + ')';
+    $gameInfo.className = 'game-info ' + (myColor === 'black' ? 'black-turn' : 'white-turn');
+  }
+  renderBoard();
+}
+
+function resetGame() {
+  for (let r = 0; r < BOARD_SIZE; r++)
+    for (let c = 0; c < BOARD_SIZE; c++)
+      board[r][c] = null;
+  gameOver = false;
+  lastMove = null;
+  renderBoard();
+}
+
+// ==================== Peer connection ====================
+function setStatus(state) {
+  $statusDot.className = 'status-dot ' + state;
+  switch (state) {
+    case 'online':  $statusText.textContent = '已连接'; break;
+    case 'connecting': $statusText.textContent = '连接中…'; break;
+    default: $statusText.textContent = '未连接'; break;
+  }
+}
+
+function setupConnection(c) {
+  conn = c;
+  conn.on('open', () => {
+    setStatus('online');
+    $panel.style.display = 'none';
+    // Creator is black, joiner is white
+    myColor = myPeerId === conn.peer ? 'black' : null;
+    if (myColor === 'black') {
+      myTurn = true;
+      $gameInfo.textContent = '轮到你了 (黑棋先手)';
+      $gameInfo.className = 'game-info black-turn';
+    }
+    // The joiner gets told their color by the creator
+    if (myPeerId !== conn.peer) {
+      // Wait for color assignment
+    }
+  });
+
+  conn.on('data', (data) => {
+    if (data.type === 'move') {
+      handleRemoteMove(data.row, data.col, data.color);
+    } else if (data.type === 'color') {
+      myColor = data.color;
+      myTurn = false;
+      $gameInfo.textContent = '轮到对方落子 (你是白棋)';
+      $gameInfo.className = 'game-info white-turn';
+      renderBoard();
+    } else if (data.type === 'reset') {
+      resetGame();
+      if (myColor === 'black') {
+        myTurn = true;
+        $gameInfo.textContent = '轮到你了 (黑棋先手)';
+        $gameInfo.className = 'game-info black-turn';
+      } else {
+        myTurn = false;
+        $gameInfo.textContent = '轮到对方落子';
+        $gameInfo.className = 'game-info white-turn';
+      }
+    }
+  });
+
+  conn.on('close', () => {
+    setStatus('');
+    $panel.style.display = '';
+    $gameInfo.textContent = '对方已断开连接';
+    $gameInfo.className = 'game-info black-turn';
+    myTurn = false;
+    gameOver = true;
+  });
+
+  conn.on('error', (err) => {
+    console.error('Connection error:', err);
+    setStatus('');
+    $panel.style.display = '';
+  });
+}
+
+function createRoom() {
+  resetGame();
+  const roomId = 'gomoku-' + Math.random().toString(36).slice(2, 8);
+  myPeerId = roomId;
+
+  peer = new Peer(roomId);
+  setStatus('connecting');
+
+  peer.on('open', (id) => {
+    $roomIdDisplay.innerHTML = '你的房间ID：<strong>' + id + '</strong><br><small>发送给对方即可加入</small>';
+    $gameInfo.textContent = '等待对手加入…';
+  });
+
+  peer.on('connection', (c) => {
+    setupConnection(c);
+    // Tell joiner they are white
+    c.on('open', () => c.send({ type: 'color', color: 'white' }));
+  });
+
+  peer.on('disconnected', () => {
+    setStatus('');
+    $panel.style.display = '';
+    peer.reconnect && peer.reconnect();
+  });
+
+  peer.on('error', (err) => {
+    console.error('Peer error:', err);
+    alert('连接出错：' + err.message + '\n请刷新页面重试。');
+    setStatus('');
+  });
+}
+
+function joinRoom(roomId) {
+  resetGame();
+  myPeerId = 'gomoku-joiner-' + Math.random().toString(36).slice(2, 8);
+
+  peer = new Peer(myPeerId);
+  setStatus('connecting');
+
+  peer.on('open', () => {
+    const c = peer.connect(roomId, { reliable: true });
+    setupConnection(c);
+  });
+
+  peer.on('error', (err) => {
+    console.error('Peer error:', err);
+    if (err.type === 'peer-unavailable') {
+      alert('找不到该房间，请确认房间ID是否正确。');
+    } else {
+      alert('连接出错：' + err.message + '\n请刷新页面重试。');
+    }
+    setStatus('');
+  });
+}
+
+// ==================== UI events ====================
+$btnCreate.addEventListener('click', () => {
+  $btnCreate.disabled = true;
+  $btnJoin.disabled = true;
+  createRoom();
+});
+
+$btnJoin.addEventListener('click', () => {
+  $joinRow.style.display = 'flex';
+  $btnCreate.disabled = true;
+  $btnJoin.disabled = true;
+  $roomInput.focus();
+});
+
+$btnCancelJoin.addEventListener('click', () => {
+  $joinRow.style.display = 'none';
+  $roomInput.value = '';
+  $btnCreate.disabled = false;
+  $btnJoin.disabled = false;
+});
+
+$btnConfirmJoin.addEventListener('click', () => {
+  const roomId = $roomInput.value.trim();
+  if (!roomId) { alert('请输入房间ID'); return; }
+  $joinRow.style.display = 'none';
+  $btnCreate.disabled = true;
+  $btnJoin.disabled = true;
+  $roomIdDisplay.innerHTML = '正在加入房间：<strong>' + roomId + '</strong>';
+  joinRoom(roomId);
+});
+
+$roomInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') $btnConfirmJoin.click();
+});
+
+// ==================== Init ====================
+renderBoard();
+</script>
+</body>
+</html>
