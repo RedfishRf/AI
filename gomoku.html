@@ -307,6 +307,30 @@ function resetGame() {
   renderBoard();
 }
 
+// ==================== TURN / STUN config ====================
+const peerConfig = {
+  config: {
+    iceServers: [
+      { urls: 'stun:openrelay.metered.ca:80' },
+      {
+        urls: 'turn:openrelay.metered.ca:80',
+        username: 'openrelayproject',
+        credential: 'openrelayproject'
+      },
+      {
+        urls: 'turn:openrelay.metered.ca:443',
+        username: 'openrelayproject',
+        credential: 'openrelayproject'
+      },
+      {
+        urls: 'turn:openrelay.metered.ca:443?transport=tcp',
+        username: 'openrelayproject',
+        credential: 'openrelayproject'
+      }
+    ]
+  }
+};
+
 // ==================== Peer connection ====================
 function setStatus(state) {
   $statusDot.className = 'status-dot ' + state;
@@ -372,7 +396,7 @@ function createRoom() {
   const roomId = 'gomoku-' + Math.random().toString(36).slice(2, 8);
   myPeerId = roomId;
 
-  peer = new Peer(roomId);
+  peer = new Peer(roomId, peerConfig);
   setStatus('connecting');
 
   peer.on('open', (id) => {
@@ -399,7 +423,7 @@ function joinRoom(roomId) {
   resetGame();
   myPeerId = 'gomoku-joiner-' + Math.random().toString(36).slice(2, 8);
 
-  peer = new Peer(myPeerId);
+  peer = new Peer(myPeerId, peerConfig);
   setStatus('connecting');
 
   peer.on('open', () => {
