@@ -139,6 +139,9 @@ button.secondary { background: #bbb; }
 
   <!-- Game Info -->
   <div class="game-info black-turn" id="gameInfo">等待对手加入…</div>
+  <div id="newGameRow" style="display:none; text-align:center; margin-bottom:12px;">
+    <button id="btnNewGame">♻ 再来一局</button>
+  </div>
 
   <!-- Board -->
   <div class="board" id="board"></div>
@@ -155,6 +158,27 @@ let peer = null;
 let conn = null;
 let myPeerId = null;
 let lastMove = null;       // { row, col }
+let cleaning = false;
+
+function cleanup() {
+  if (cleaning) return;
+  cleaning = true;
+  if (conn) { conn.close(); conn = null; }
+  if (peer) { peer.destroy(); peer = null; }
+  myColor = null;
+  myTurn = false;
+  gameOver = true;
+  setStatus('');
+  $panel.style.display = '';
+  $btnCreate.disabled = false;
+  $btnJoin.disabled = false;
+  $roomIdDisplay.innerHTML = '';
+  $newGameRow.style.display = 'none';
+  $gameInfo.textContent = '连接已断开';
+  $gameInfo.className = 'game-info black-turn';
+  resetGame();
+  cleaning = false;
+}
 
 // ==================== DOM refs ====================
 const $board = document.getElementById('board');
@@ -169,6 +193,8 @@ const $roomInput = document.getElementById('roomInput');
 const $btnConfirmJoin = document.getElementById('btnConfirmJoin');
 const $btnCancelJoin = document.getElementById('btnCancelJoin');
 const $roomIdDisplay = document.getElementById('roomIdDisplay');
+const $newGameRow = document.getElementById('newGameRow');
+const $btnNewGame = document.getElementById('btnNewGame');
 
 // ==================== Board rendering ====================
 function renderBoard() {
@@ -246,6 +272,7 @@ function onCellClick(row, col) {
     gameOver = true;
     $gameInfo.textContent = '🎉 你赢了！';
     $gameInfo.className = 'game-info win';
+    $newGameRow.style.display = 'block';
   } else {
     $gameInfo.textContent = '轮到对方落子';
     $gameInfo.className = 'game-info ' + (myColor === 'black' ? 'white-turn' : 'black-turn');
@@ -263,6 +290,7 @@ function handleRemoteMove(row, col, color) {
     gameOver = true;
     $gameInfo.textContent = '😞 你输了…';
     $gameInfo.className = 'game-info win';
+    $newGameRow.style.display = 'block';
   } else {
     $gameInfo.textContent = '轮到你了 (' + (myColor === 'black' ? '黑棋' : '白棋') + ')';
     $gameInfo.className = 'game-info ' + (myColor === 'black' ? 'black-turn' : 'white-turn');
@@ -289,21 +317,19 @@ function setStatus(state) {
   }
 }
 
-function setupConnection(c) {
+function setupConnection(c, isCreator) {
   conn = c;
   conn.on('open', () => {
     setStatus('online');
     $panel.style.display = 'none';
-    // Creator is black, joiner is white
-    myColor = myPeerId === conn.peer ? 'black' : null;
-    if (myColor === 'black') {
+    if (isCreator) {
+      myColor = 'black';
       myTurn = true;
       $gameInfo.textContent = '轮到你了 (黑棋先手)';
       $gameInfo.className = 'game-info black-turn';
-    }
-    // The joiner gets told their color by the creator
-    if (myPeerId !== conn.peer) {
-      // Wait for color assignment
+      conn.send({ type: 'color', color: 'white' });
+    } else {
+      $gameInfo.textContent = '等待颜色分配…';
     }
   });
 
@@ -318,6 +344,7 @@ function setupConnection(c) {
       renderBoard();
     } else if (data.type === 'reset') {
       resetGame();
+      $newGameRow.style.display = 'none';
       if (myColor === 'black') {
         myTurn = true;
         $gameInfo.textContent = '轮到你了 (黑棋先手)';
@@ -331,18 +358,12 @@ function setupConnection(c) {
   });
 
   conn.on('close', () => {
-    setStatus('');
-    $panel.style.display = '';
-    $gameInfo.textContent = '对方已断开连接';
-    $gameInfo.className = 'game-info black-turn';
-    myTurn = false;
-    gameOver = true;
+    cleanup();
   });
 
   conn.on('error', (err) => {
     console.error('Connection error:', err);
-    setStatus('');
-    $panel.style.display = '';
+    cleanup();
   });
 }
 
@@ -360,21 +381,17 @@ function createRoom() {
   });
 
   peer.on('connection', (c) => {
-    setupConnection(c);
-    // Tell joiner they are white
-    c.on('open', () => c.send({ type: 'color', color: 'white' }));
+    setupConnection(c, true);
   });
 
   peer.on('disconnected', () => {
-    setStatus('');
-    $panel.style.display = '';
-    peer.reconnect && peer.reconnect();
+    cleanup();
   });
 
   peer.on('error', (err) => {
     console.error('Peer error:', err);
-    alert('连接出错：' + err.message + '\n请刷新页面重试。');
-    setStatus('');
+    alert('连接出错：' + err.message + '\n请重试。');
+    cleanup();
   });
 }
 
@@ -387,7 +404,7 @@ function joinRoom(roomId) {
 
   peer.on('open', () => {
     const c = peer.connect(roomId, { reliable: true });
-    setupConnection(c);
+    setupConnection(c, false);
   });
 
   peer.on('error', (err) => {
@@ -395,9 +412,9 @@ function joinRoom(roomId) {
     if (err.type === 'peer-unavailable') {
       alert('找不到该房间，请确认房间ID是否正确。');
     } else {
-      alert('连接出错：' + err.message + '\n请刷新页面重试。');
+      alert('连接出错：' + err.message + '\n请重试。');
     }
-    setStatus('');
+    cleanup();
   });
 }
 
@@ -434,6 +451,21 @@ $btnConfirmJoin.addEventListener('click', () => {
 
 $roomInput.addEventListener('keydown', (e) => {
   if (e.key === 'Enter') $btnConfirmJoin.click();
+});
+
+$btnNewGame.addEventListener('click', () => {
+  resetGame();
+  $newGameRow.style.display = 'none';
+  conn.send({ type: 'reset' });
+  if (myColor === 'black') {
+    myTurn = true;
+    $gameInfo.textContent = '轮到你了 (黑棋先手)';
+    $gameInfo.className = 'game-info black-turn';
+  } else {
+    myTurn = false;
+    $gameInfo.textContent = '轮到对方落子';
+    $gameInfo.className = 'game-info white-turn';
+  }
 });
 
 // ==================== Init ====================
